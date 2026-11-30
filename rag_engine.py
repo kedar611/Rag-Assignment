@@ -299,7 +299,6 @@ Include citations to relevant page numbers where appropriate (e.g., [Page X]).
 
             # Try primary model, fall back if unavailable
             models_to_try = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b", "openai/gpt-oss-20b"]
-            last_error = None
             for model_name in models_to_try:
                 try:
                     response = self.groq_client.chat.completions.create(
@@ -316,7 +315,6 @@ Include citations to relevant page numbers where appropriate (e.g., [Page X]).
                     )
                     return response.choices[0].message.content.strip()
                 except Exception as e:
-                    last_error = e
                     err_str = str(e)
                     if "model_not_found" in err_str or "404" in err_str:
                         continue
@@ -324,8 +322,8 @@ Include citations to relevant page numbers where appropriate (e.g., [Page X]).
                         import time
                         time.sleep(60)  # Wait 1 minute for rate limit reset
                         continue
-                    raise
-            raise RuntimeError(f"No available Groq model found. Last error: {last_error}")
+                    raise RuntimeError("Groq could not answer this question. Please try again later.") from e
+            raise RuntimeError("Groq has no available model right now. Please try again later.")
 
         if self.provider == "gemini":
             import time

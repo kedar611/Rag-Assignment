@@ -59,17 +59,33 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-# Initialize session state
-if "rag_engine" not in st.session_state:
+
+def clear_document():
     st.session_state.rag_engine = None
-if "indexed_file_name" not in st.session_state:
+    st.session_state.indexed_file_id = None
     st.session_state.indexed_file_name = None
-if "num_pages" not in st.session_state:
     st.session_state.num_pages = 0
-if "num_chunks" not in st.session_state:
     st.session_state.num_chunks = 0
-if "chat_history" not in st.session_state:
     st.session_state.chat_history = []
+
+
+def reset_upload():
+    clear_document()
+    st.session_state.upload_version = st.session_state.get("upload_version", 0) + 1
+
+
+def groq_api_key():
+    key = os.getenv("GROQ_API_KEY")
+    if key:
+        return key
+    try:
+        return st.secrets.get("GROQ_API_KEY", "")
+    except FileNotFoundError:
+        return ""
+
+
+if "rag_engine" not in st.session_state:
+    clear_document()
 
 
 # --- SIDEBAR: Configuration ---
@@ -95,39 +111,29 @@ with st.sidebar:
     if provider_key == "demo":
         st.info("💡 **Offline Demo Mode Active:** No API key or internet model access required. Uses local text similarity to retrieve excerpts.")
     elif provider_key == "groq":
-        default_key = os.getenv("GROQ_API_KEY") or ""
-        st.caption("💡 [Get a free Groq API Key](https://console.groq.com/keys)")
-        api_key = st.text_input(
-            "Groq API Key",
-            value=default_key,
-            type="password",
-            placeholder="gsk_...",
-            help="Must start with gsk_... from Groq Console",
-        )
-        if api_key and not api_key.startswith("gsk_"):
-            st.error("❌ **Invalid Key Format:** Groq keys must start with `gsk_...`")
+        api_key = groq_api_key()
+        if not api_key:
+            st.warning("Groq is not configured for this app yet. You can use Offline Demo.")
     elif provider_key == "gemini":
         default_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or ""
         st.caption("💡 [Get a free Gemini API Key](https://aistudio.google.com/app/apikey)")
-        api_key = st.text_input(
+        api_key = default_key or st.text_input(
             "Google Gemini API Key",
-            value=default_key,
             type="password",
             placeholder="AIzaSy...",
             help="Must start with AIzaSy... from Google AI Studio",
         )
         if api_key and not api_key.startswith("AIzaSy"):
             st.error(
-                "❌ **Invalid Key Format:** Your key starts with `" + api_key[:5] + "...`.\n\n"
+                "❌ **Invalid Gemini key format.**\n\n"
                 "Google Gemini strictly requires a key starting with **`AIzaSy...`**.\n\n"
                 "👉 [Click here to create a free key](https://aistudio.google.com/app/apikey) or select **'Offline Demo (No Key Needed)'** above to test right now!"
             )
     else:
         default_key = os.getenv("OPENAI_API_KEY") or ""
         st.caption("💡 [Get an OpenAI API Key](https://platform.openai.com/api-keys)")
-        api_key = st.text_input(
+        api_key = default_key or st.text_input(
             "OpenAI API Key",
-            value=default_key,
             type="password",
             placeholder="sk-...",
         )
@@ -139,13 +145,7 @@ with st.sidebar:
     top_k = st.slider("Top-k Relevant Chunks", min_value=1, max_value=8, value=4, step=1)
 
     st.markdown("---")
-    if st.button("🧹 Reset Application & Index", use_container_width=True):
-        st.session_state.rag_engine = None
-        st.session_state.indexed_file_name = None
-        st.session_state.num_pages = 0
-        st.session_state.num_chunks = 0
-        st.session_state.chat_history = []
-        st.rerun()
+    st.button("🧹 Reset Application & Index", use_container_width=True, on_click=reset_upload)
 
 
 # --- MAIN HEADER ---
@@ -161,14 +161,22 @@ st.subheader("1. Upload PDF Document")
 uploaded_file = st.file_uploader(
     "Choose a PDF file to index",
     type=["pdf"],
+    key=f"pdf_upload_{st.session_state.get('upload_version', 0)}",
     help="Upload research papers, manuals, reports, or contracts in PDF format.",
 )
 
 # Trigger indexing when a new file is uploaded or when configuration changes
-if uploaded_file is not None:
+if uploaded_file is None:
+    clear_document()
+else:
+    engine = st.session_state.rag_engine
     needs_reindex = (
-        st.session_state.rag_engine is None
-        or st.session_state.indexed_file_name != uploaded_file.name
+        engine is None
+        or st.session_state.get("indexed_file_id") != uploaded_file.file_id
+        or engine.provider != provider_key
+        or engine.api_key != api_key
+        or engine.chunk_size != chunk_size
+        or engine.chunk_overlap != chunk_overlap
     )
 
     col1, col2 = st.columns([3, 1])
@@ -178,12 +186,14 @@ if uploaded_file is not None:
         reindex_clicked = st.button("🔄 (Re)Index Document", use_container_width=True)
 
     if needs_reindex or reindex_clicked:
+        clear_document()
         if not api_key and provider_key != "demo":
-            st.error(f"⚠️ Please enter a valid **{provider} API Key** in the sidebar before indexing, or choose 'Offline Demo' mode.")
+            if provider_key != "groq":
+                st.error(f"Please enter a valid {provider} API key in the sidebar or choose Offline Demo.")
         else:
             with st.spinner("Extracting text, chunking, and embedding..."):
                 try:
-                    file_bytes = uploaded_file.read()
+                    file_bytes = uploaded_file.getvalue()
                     engine = RAGEngine(
                         provider=provider_key,
                         api_key=api_key,
@@ -202,12 +212,12 @@ if uploaded_file is not None:
                         engine.build_vector_index(chunks)
 
                         st.session_state.rag_engine = engine
+                        st.session_state.indexed_file_id = uploaded_file.file_id
                         st.session_state.indexed_file_name = uploaded_file.name
                         st.session_state.num_pages = len(pages_data)
                         st.session_state.num_chunks = len(chunks)
-                        st.session_state.chat_history = []
                         st.success(
-                            f"✅ Successfully indexed **{len(chunks)} chunks** across **{len(pages_data)} pages** into FAISS!"
+                            f"✅ Indexed **{len(chunks)} chunks** across **{len(pages_data)} pages**."
                         )
                 except Exception as e:
                     st.error(f"Error during document processing: {str(e)}")
@@ -240,7 +250,7 @@ st.markdown("---")
 st.subheader("2. Ask Questions")
 
 if st.session_state.rag_engine is None:
-    st.warning("👈 Please upload a PDF above and provide an API key to enable question answering.")
+    st.info("Upload and index a PDF to ask questions about it.")
 else:
     # Let the user choose between "Ask 2-3 Questions Mode" or "Interactive Chat Mode"
     tab_multi, tab_chat = st.tabs(["📋 Ask 2-3 Questions (Batch Mode)", "💬 Interactive Chat Mode"])
@@ -248,7 +258,7 @@ else:
     # TAB 1: 2-3 Questions Form
     with tab_multi:
         st.markdown("Ask up to 3 questions about your document simultaneously and get grounded answers side by side:")
-        with st.form("multi_questions_form"):
+        with st.form(f"multi_questions_{uploaded_file.file_id}"):
             q1 = st.text_input("Question 1", placeholder="e.g. What is the main objective or summary of this document?")
             q2 = st.text_input("Question 2 (Optional)", placeholder="e.g. What are the key findings or results?")
             q3 = st.text_input("Question 3 (Optional)", placeholder="e.g. What recommendations or conclusions are mentioned?")
